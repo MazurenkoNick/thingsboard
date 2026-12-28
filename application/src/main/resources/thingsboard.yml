@@ -690,7 +690,8 @@ actors:
         enabled: "${ACTORS_RULE_NODE_INIT_RETRY_ENABLED:true}"
         # Delay before the first retry in milliseconds; doubled after each failed attempt
         initial_delay_ms: "${ACTORS_RULE_NODE_INIT_RETRY_INITIAL_DELAY_MS:5000}"
-        # Maximum delay between retries in milliseconds
+        # Maximum delay between retries in milliseconds. For a node's first 20 attempts the delay is at most 15 s (or this
+        # value, if smaller), so nodes come back soon after a short outage; after that it grows up to this value
         max_delay_ms: "${ACTORS_RULE_NODE_INIT_RETRY_MAX_DELAY_MS:60000}"
         # Random spread of each retry delay, as a fraction of it (0.2 = +/-20%), so that rule nodes that failed together
         # (e.g. after a restart while a broker was down) don't retry together in waves. 0 disables it
@@ -707,6 +708,8 @@ actors:
       # including the time it waits in line for an init executor slot. After it the start is cancelled (a connect in
       # progress is interrupted) and retried. A node's own connect timeout longer than this has no effect (MQTT allows up
       # to 200 s; RabbitMQ 0 means unlimited). 0 disables the limit, and then a step waits for a slot without limit too
+      # With 0, only the nodes' own timeouts end an attempt: no retry happens while it runs, and a node with unlimited
+      # timeouts (e.g. RabbitMQ 0) holds its init slots and keeps its messages waiting forever, until its rule chain is saved
       init_timeout_ms: "${ACTORS_RULE_NODE_INIT_TIMEOUT_MS:120000}"
       init_executor:
         # Blocking initialization steps (e.g. connecting a client without an asynchronous API) run on virtual threads,

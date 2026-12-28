@@ -46,7 +46,6 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.longThat;
-import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -133,16 +132,20 @@ class RuleNodeActorMessageProcessorInitRetryTest {
     }
 
     @Test
-    void retryDelayIsCappedByMaxDelay() throws Exception {
+    void retryDelayIsCappedAt15sForTheFirst20AttemptsThenAtMaxDelay() throws Exception {
         initFailuresLeft.set(100);
         var processor = createProcessor();
 
         assertThatThrownBy(() -> processor.onPartitionChangeMsg(PartitionChangeMsg.forAllTenants(ServiceType.TB_RULE_ENGINE)));
-        for (int i = 0; i < 6; i++) {
+        for (int i = 0; i < 25; i++) { // 26 failed attempts in all
             assertThatThrownBy(processor::onInitRetryMsg);
         }
-        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 40000L);
-        verify(systemContext, atLeast(3)).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 60000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 10000L);
+        // a short outage: nodes come back within 15 s of the broker
+        verify(systemContext, times(18)).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 15000L);
+        // from the 21st attempt on, a long outage: back to max_delay_ms
+        verify(systemContext, times(6)).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 60000L);
         verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(eq(selfActor), eq(RuleNodeInitRetryMsg.INSTANCE), longThat(d -> d > 60000L));
     }
 
@@ -432,7 +435,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         assertThatThrownBy(processor::onInitRetryMsg).hasMessageContaining("CLUSTERDOWN");
         verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 10000L);
         assertThatThrownBy(processor::onInitRetryMsg).hasMessageContaining("CLUSTERDOWN");
-        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 20000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 15000L); // the fast stage's cap
         assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE);
         assertThat(initAttempts.get()).isEqualTo(1);
 

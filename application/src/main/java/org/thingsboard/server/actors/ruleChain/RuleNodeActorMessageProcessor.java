@@ -46,6 +46,9 @@ import java.util.concurrent.TimeoutException;
 public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNodeId> {
 
     private static final String UNKNOWN_NAME = "Unknown";
+    // about the first 5-8 minutes of an outage: 5 s, 10 s, then 15 s backoffs, plus the attempts themselves
+    private static final int FAST_RETRY_ATTEMPTS = 20;
+    private static final long FAST_RETRY_MAX_DELAY_MS = 15_000;
     private final String ruleChainName;
     private final TbApiUsageReportClient apiUsageClient;
     private final DefaultTbContext defaultCtx;
@@ -414,10 +417,14 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         return true;
     }
 
-    // 5 s doubling up to 60 s by default, spread by jitter
+    // 5 s doubling, spread by jitter: up to 15 s for the first FAST_RETRY_ATTEMPTS attempts, so that nodes come back soon
+    // after a short outage, then up to max_delay_ms (60 s by default) for a long one
     private long backoffDelay() {
         long initialDelay = Math.max(1, systemContext.getRuleNodeInitRetryInitialDelayMs());
         long maxDelay = Math.max(initialDelay, systemContext.getRuleNodeInitRetryMaxDelayMs());
+        if (initRetryAttempt < FAST_RETRY_ATTEMPTS) {
+            maxDelay = Math.min(maxDelay, Math.max(initialDelay, FAST_RETRY_MAX_DELAY_MS));
+        }
         return withJitter(Math.min(maxDelay, initialDelay << Math.min(initRetryAttempt, 20)), systemContext.getRuleNodeInitRetryJitter());
     }
 
