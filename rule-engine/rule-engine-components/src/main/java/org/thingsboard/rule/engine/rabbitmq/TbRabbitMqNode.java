@@ -12,6 +12,7 @@ import com.rabbitmq.client.Connection;
 import com.rabbitmq.client.ConnectionFactory;
 import com.rabbitmq.client.MessageProperties;
 import com.rabbitmq.client.SocketConfigurators;
+import com.rabbitmq.client.impl.DefaultExceptionHandler;
 import lombok.extern.slf4j.Slf4j;
 import org.thingsboard.rule.engine.api.RuleNode;
 import org.thingsboard.rule.engine.api.TbContext;
@@ -28,6 +29,7 @@ import java.io.IOException;
 import java.net.Socket;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.thingsboard.common.util.DonAsynchron.withCallback;
@@ -78,7 +80,33 @@ public class TbRabbitMqNode extends TbAbstractExternalNode {
                 MoreExecutors.directExecutor()
         );
         closeSocketIfCancelled(factory, init);
+        logConnectErrorsAtDebugUntilStarted(factory, init);
         return init;
+    }
+
+    private static void logConnectErrorsAtDebugUntilStarted(ConnectionFactory factory, ListenableFuture<?> init) {
+        factory.setExceptionHandler(new DefaultExceptionHandler() {
+            @Override
+            public void handleUnexpectedConnectionDriverException(Connection conn, Throwable exception) {
+                if (isSuccessfullyDone(init)) {
+                    super.handleUnexpectedConnectionDriverException(conn, exception);
+                } else {
+                    log.debug("Connection error of a RabbitMQ connect that did not complete", exception);
+                }
+            }
+        });
+    }
+
+    private static boolean isSuccessfullyDone(ListenableFuture<?> future) {
+        if (!future.isDone() || future.isCancelled()) {
+            return false;
+        }
+        try {
+            Futures.getDone(future);
+            return true;
+        } catch (ExecutionException e) {
+            return false;
+        }
     }
 
     private static void closeSocketIfCancelled(ConnectionFactory factory, ListenableFuture<?> init) {

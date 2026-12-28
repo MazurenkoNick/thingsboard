@@ -339,7 +339,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
             }
             return;
         }
-        log.info("[{}][{}][{}] Retrying rule node initialization, attempt {}", tenantId, entityId, getComponentName(), initRetryAttempt);
+        log.debug("[{}][{}][{}] Retrying rule node initialization, attempt {}", tenantId, entityId, getComponentName(), initRetryAttempt);
         startOrRetryLater();
         if (tbNode != null) {
             log.info("[{}][{}][{}] Rule node initialized after retry", tenantId, entityId, getComponentName());
@@ -407,7 +407,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         }
         initRetryAttempt++;
         initRetryScheduled = true;
-        log.warn("[{}][{}][{}] {}, retry #{} in {} ms. Cause: {}",
+        log.debug("[{}][{}][{}] {}, retry #{} in {} ms. Cause: {}",
                 tenantId, entityId, getComponentName(), failure, initRetryAttempt, delay, e.getMessage());
         // high priority: it must reach a mailbox that is paused while messages wait for the first start
         scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, delay);

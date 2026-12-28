@@ -4,6 +4,15 @@
 package org.thingsboard.rule.engine.rabbitmq;
 
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.rabbitmq.client.impl.ForgivingExceptionHandler;
+import org.slf4j.LoggerFactory;
+import java.net.SocketException;
+import org.thingsboard.rule.engine.util.InitSteps;
+import static org.mockito.Mockito.spy;
 import com.google.common.util.concurrent.Futures;
 import com.google.common.util.concurrent.ListenableFuture;
 import com.google.common.util.concurrent.SettableFuture;
@@ -372,6 +381,46 @@ public class TbRabbitMqNodeTest {
         init.cancel(false); // init timeout, update or stop: amqp-client's handshake wait ignores the interrupt
 
         then(socket).should().close(); // so the handshake fails at once and the step ends
+    }
+
+    @Test
+    public void givenStartNotCompleted_whenTheConnectionFails_thenAmqpClientDoesNotWarn() throws Exception {
+        ConnectionFactory factory = new ConnectionFactory();
+        willAnswer(invocation -> factory).given(node).getConnectionFactory();
+        given(ctxMock.executeBlockingInit(any(), any())).willReturn(SettableFuture.create());
+        node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+        ListAppender<ILoggingEvent> amqpClientLog = amqpClientLog();
+
+        // e.g. the socket of a cancelled connect is closed: the failed start is reported by the rule node actor instead
+        factory.getExceptionHandler().handleUnexpectedConnectionDriverException(mock(Connection.class), new SocketException("Socket closed"));
+
+        assertThat(amqpClientLog.list).isEmpty();
+    }
+
+    @Test
+    public void givenStartedNode_whenTheConnectionFails_thenAmqpClientReportsIt() throws Exception {
+        ConnectionFactory factory = spy(new ConnectionFactory());
+        Connection connection = mock(Connection.class);
+        given(connection.createChannel()).willReturn(mock(Channel.class));
+        willReturn(connection).given(factory).newConnection();
+        willAnswer(invocation -> factory).given(node).getConnectionFactory();
+        willAnswer(InitSteps.runInline()).given(ctxMock).executeBlockingInit(any(), any());
+        ListenableFuture<Void> init = node.initAsync(ctxMock, new TbNodeConfiguration(JacksonUtil.valueToTree(config)));
+        assertThat(init.isDone() && !init.isCancelled()).isTrue();
+        ListAppender<ILoggingEvent> amqpClientLog = amqpClientLog();
+
+        factory.getExceptionHandler().handleUnexpectedConnectionDriverException(connection, new SocketException("Connection reset"));
+
+        assertThat(amqpClientLog.list).isNotEmpty(); // a running node's lost connection is still reported
+    }
+
+    private static ListAppender<ILoggingEvent> amqpClientLog() {
+        Logger logger = (Logger) LoggerFactory.getLogger(ForgivingExceptionHandler.class);
+        logger.setLevel(Level.ALL);
+        ListAppender<ILoggingEvent> appender = new ListAppender<>();
+        appender.start();
+        logger.addAppender(appender);
+        return appender;
     }
 
     @Test
