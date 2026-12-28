@@ -44,6 +44,7 @@ public final class TbActorMailbox implements TbActorCtx {
     private final AtomicBoolean busy = new AtomicBoolean(FREE);
     private final AtomicBoolean ready = new AtomicBoolean(NOT_READY);
     private final AtomicBoolean destroyInProgress = new AtomicBoolean();
+    private final AtomicBoolean normalPriorityPaused = new AtomicBoolean();
     private volatile TbActorStopReason stopReason;
 
     public void initActor() {
@@ -92,7 +93,7 @@ public final class TbActorMailbox implements TbActorCtx {
             } else {
                 normalPriorityMsgs.add(msg);
             }
-            tryProcessQueue(true);
+            tryProcessQueue(highPriority || normalPriorityEnabled());
         } else {
             if (highPriority && msg.getMsgType().equals(MsgType.RULE_NODE_UPDATED_MSG)) {
                 synchronized (this) {
@@ -112,7 +113,7 @@ public final class TbActorMailbox implements TbActorCtx {
 
     private void tryProcessQueue(boolean newMsg) {
         if (ready.get() == READY) {
-            if (newMsg || !highPriorityMsgs.isEmpty() || !normalPriorityMsgs.isEmpty()) {
+            if (newMsg || !highPriorityMsgs.isEmpty() || (normalPriorityEnabled() && !normalPriorityMsgs.isEmpty())) {
                 if (busy.compareAndSet(FREE, BUSY)) {
                     dispatcher.getExecutor().execute(this::processMailbox);
                 } else {
@@ -130,7 +131,7 @@ public final class TbActorMailbox implements TbActorCtx {
         boolean noMoreElements = false;
         for (int i = 0; i < settings.getActorThroughput(); i++) {
             TbActorMsg msg = highPriorityMsgs.poll();
-            if (msg == null) {
+            if (msg == null && normalPriorityEnabled()) {
                 msg = normalPriorityMsgs.poll();
             }
             if (msg != null) {
@@ -201,6 +202,18 @@ public final class TbActorMailbox implements TbActorCtx {
     }
 
     @Override
+    public void pauseNormalPriority() {
+        normalPriorityPaused.set(true);
+    }
+
+    @Override
+    public void resumeNormalPriority() {
+        if (normalPriorityPaused.compareAndSet(true, false)) {
+            tryProcessQueue(false);
+        }
+    }
+
+    @Override
     public void stop(TbActorId target) {
         system.stop(target);
     }
@@ -253,4 +266,7 @@ public final class TbActorMailbox implements TbActorCtx {
         enqueue(actorMsg, HIGH_PRIORITY);
     }
 
+    private boolean normalPriorityEnabled() {
+        return !normalPriorityPaused.get();
+    }
 }

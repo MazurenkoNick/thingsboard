@@ -106,16 +106,16 @@ class RuleNodeActorMessageProcessorInitRetryTest {
 
         assertThatThrownBy(() -> processor.onPartitionChangeMsg(PartitionChangeMsg.forAllTenants(ServiceType.TB_RULE_ENGINE)))
                 .isInstanceOf(TbNodeException.class);
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
         assertNodeInactive(processor);
 
         clearInvocations(systemContext);
         assertThatThrownBy(processor::onInitRetryMsg).isInstanceOf(TbNodeException.class);
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 10000L); // backoff
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 10000L); // backoff
 
         clearInvocations(systemContext);
         processor.onInitRetryMsg();
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), any(), anyLong());
         assertThat(initAttempts.get()).isEqualTo(3);
         assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE);
     }
@@ -141,9 +141,9 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         for (int i = 0; i < 6; i++) {
             assertThatThrownBy(processor::onInitRetryMsg);
         }
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 40000L);
-        verify(systemContext, atLeast(3)).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 60000L);
-        verify(systemContext, never()).scheduleMsgWithDelay(eq(selfActor), eq(RuleNodeInitRetryMsg.INSTANCE), longThat(d -> d > 60000L));
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 40000L);
+        verify(systemContext, atLeast(3)).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 60000L);
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(eq(selfActor), eq(RuleNodeInitRetryMsg.INSTANCE), longThat(d -> d > 60000L));
     }
 
     @Test
@@ -154,7 +154,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
 
         assertThatThrownBy(() -> processor.onPartitionChangeMsg(PartitionChangeMsg.forAllTenants(ServiceType.TB_RULE_ENGINE)));
 
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), any(), anyLong());
     }
 
     @Test
@@ -165,7 +165,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
 
         assertThatThrownBy(() -> processor.onPartitionChangeMsg(PartitionChangeMsg.forAllTenants(ServiceType.TB_RULE_ENGINE)));
 
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), any(), anyLong());
     }
 
     @Test
@@ -192,7 +192,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         assertThatThrownBy(() -> processor.onUpdate(null))
                 .isInstanceOf(TbNodeException.class) // not TbRuleNodeUpdateException, which stops the actor
                 .isNotInstanceOf(TbRuleNodeUpdateException.class);
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
         assertNodeInactive(processor);
 
         processor.onInitRetryMsg(); // the destroyed node instance is not mistaken for a started one
@@ -209,7 +209,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         unrecoverableFailure = true;
         when(ruleChainService.findRuleNodeById(TENANT_ID, RULE_NODE_ID)).thenReturn(ruleNodeWithConfig("changed"));
         assertThatThrownBy(() -> processor.onUpdate(null)).isInstanceOf(TbRuleNodeUpdateException.class);
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), any(), anyLong());
     }
 
     @Test
@@ -221,7 +221,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
 
         actor.init(selfActor); // does not throw, so the actor system does not stop the actor after its own init retries
 
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
         verify(notificationRuleProcessor).process(any());
         var processor = (RuleNodeActorMessageProcessor) ReflectionTestUtils.getField(actor, "processor");
         assertNodeInactive(processor);
@@ -246,12 +246,12 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         // attempts 1 and 2 fail the actor init: the actor system retries it while the mailbox holds the messages
         assertThatThrownBy(() -> actor.init(selfActor)).isInstanceOf(TbActorException.class);
         assertThatThrownBy(() -> actor.init(selfActor)).isInstanceOf(TbActorException.class);
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), eq(RuleNodeInitRetryMsg.INSTANCE), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), eq(RuleNodeInitRetryMsg.INSTANCE), anyLong());
         verify(notificationRuleProcessor, never()).process(any());
 
         // attempt 3: the node takes over, the actor stays alive, and the failure is notified once
         actor.init(selfActor);
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
         verify(notificationRuleProcessor).process(any());
         assertThat(initAttempts.get()).isEqualTo(3);
     }
@@ -269,7 +269,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
 
         var processor = (RuleNodeActorMessageProcessor) ReflectionTestUtils.getField(actor, "processor");
         assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE);
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), eq(RuleNodeInitRetryMsg.INSTANCE), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), eq(RuleNodeInitRetryMsg.INSTANCE), anyLong());
     }
 
     @Test
@@ -283,11 +283,11 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         assertThatThrownBy(() -> actor.init(selfActor)).isInstanceOf(TbActorException.class);
         actor.init(selfActor);
 
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
     }
 
     @Test
-    void nodeStartedByPartitionChangeAfterFailedStartRecordsStartedEvent() throws Exception {
+    void nodeStartedByPartitionChangeOnFailedStartRecordsStartedEvent() throws Exception {
         NotificationRuleProcessor notificationRuleProcessor = mock(NotificationRuleProcessor.class);
         when(systemContext.getNotificationRuleProcessor()).thenReturn(notificationRuleProcessor);
         initFailuresLeft.set(1);
@@ -319,14 +319,14 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         assertThatThrownBy(() -> processor.onPartitionChangeMsg(PartitionChangeMsg.forAllTenants(ServiceType.TB_RULE_ENGINE)))
                 .isInstanceOf(TbNodeException.class)
                 .hasCauseInstanceOf(ClassNotFoundException.class);
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), any(), anyLong());
     }
 
     @Test
     void unrecoverableCauseWrappedInAnotherExceptionIsNotRetried() {
         var processor = createProcessor();
         assertThat(processor.retryFailedStart(new RuntimeException(new TbNodeException("bad config", true)))).isFalse();
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), any(), anyLong());
     }
 
     @Test
@@ -336,7 +336,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         var actor = createActor();
 
         assertThatThrownBy(() -> actor.init(selfActor)).isInstanceOf(TbActorException.class);
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), any(), anyLong());
     }
 
     @Test
@@ -346,7 +346,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         var actor = createActor();
 
         assertThatThrownBy(() -> actor.init(selfActor)).isInstanceOf(TbActorException.class);
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), any(), anyLong());
     }
 
     @Test
@@ -358,7 +358,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         initFailuresLeft.set(1);
         var processor = createProcessor();
         assertThatThrownBy(() -> processor.onPartitionChangeMsg(PartitionChangeMsg.forAllTenants(ServiceType.TB_RULE_ENGINE)));
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
 
         RuleNode singleton = ruleNodeWithConfig("initial");
         singleton.setSingletonMode(true);
@@ -379,7 +379,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
 
         actor.init(selfActor);
 
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
         var processor = (RuleNodeActorMessageProcessor) ReflectionTestUtils.getField(actor, "processor");
         assertNodeInactive(processor);
         assertThat(initAttempts.get()).isZero();
@@ -403,14 +403,14 @@ class RuleNodeActorMessageProcessorInitRetryTest {
 
         assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE);
         assertThat(initAttempts.get()).isEqualTo(1); // not stopped, not restarted
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
 
         clearInvocations(systemContext);
         processor.onInitRetryMsg(); // the secrets resolve to the values the node already has
         assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE);
         assertThat(initAttempts.get()).isEqualTo(1);
         assertThat(lastInitValue).isEqualTo("secret-v1");
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), any(), anyLong());
     }
 
     @Test
@@ -426,13 +426,13 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         failSecretResolution(secrets, 3);
         processor.onUpdate(null);
         assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE); // keeps running with the old value
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
 
         // the re-check fails while the cache is still down: retried with backoff, the node keeps running
         assertThatThrownBy(processor::onInitRetryMsg).hasMessageContaining("CLUSTERDOWN");
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 10000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 10000L);
         assertThatThrownBy(processor::onInitRetryMsg).hasMessageContaining("CLUSTERDOWN");
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 20000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 20000L);
         assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE);
         assertThat(initAttempts.get()).isEqualTo(1);
 
@@ -453,7 +453,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
         when(ruleChainService.findRuleNodeById(TENANT_ID, RULE_NODE_ID)).thenAnswer(inv -> ruleNodeWithConfig(changed));
         failSecretResolution(secrets, 2); // on the update and on the restart
         assertThatThrownBy(() -> processor.onUpdate(null)).isNotInstanceOf(TbRuleNodeUpdateException.class);
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
         assertNodeInactive(processor);
 
         processor.onInitRetryMsg();
@@ -510,7 +510,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
 
         assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE);
         assertThat(initAttempts.get()).isEqualTo(1);
-        verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(any(), any(), anyLong());
     }
 
     // Secret service whose first failures throw like a cache outage, then resolves the placeholder to secretValue

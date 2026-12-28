@@ -98,9 +98,13 @@ public abstract class AbstractRuleEngineAsyncInitIntegrationTest extends Abstrac
     }
 
     protected static RuleNode mqttNode(String name, SilentTcpServer broker, int connectTimeoutSec) {
+        return mqttNode(name, broker.port(), connectTimeoutSec);
+    }
+
+    protected static RuleNode mqttNode(String name, int port, int connectTimeoutSec) {
         TbMqttNodeConfiguration configuration = new TbMqttNodeConfiguration().defaultConfiguration();
         configuration.setHost("127.0.0.1");
-        configuration.setPort(broker.port());
+        configuration.setPort(port);
         configuration.setConnectTimeoutSec(connectTimeoutSec);
         return ruleNode(name, TbMqttNode.class, JacksonUtil.valueToTree(configuration));
     }
@@ -145,6 +149,11 @@ public abstract class AbstractRuleEngineAsyncInitIntegrationTest extends Abstrac
         TbMsgCallback callback = Mockito.mock(TbMsgCallback.class);
         Mockito.when(callback.isMsgValid()).thenReturn(true);
         return callback;
+    }
+
+    // a message for the given rule chain instead of the tenant's root rule chain
+    protected static TbMsg telemetryMsg(TbMsgCallback callback, RuleChainId ruleChainId) {
+        return telemetryMsg(callback).transform().ruleChainId(ruleChainId).build();
     }
 
     protected static TbMsg telemetryMsg(TbMsgCallback callback) {

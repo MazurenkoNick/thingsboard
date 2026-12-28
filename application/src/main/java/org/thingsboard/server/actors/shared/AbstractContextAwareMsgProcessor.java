@@ -28,6 +28,10 @@ public abstract class AbstractContextAwareMsgProcessor {
         return systemContext.schedulePeriodicMsgWithDelay(ctx, msg, delayInMs, periodInMs);
     }
 
+    protected ScheduledFuture<?> scheduleHighPriorityMsgWithDelay(TbActorCtx ctx, TbActorMsg msg, long delayInMs) {
+        return systemContext.scheduleHighPriorityMsgWithDelay(ctx, msg, delayInMs);
+    }
+
     protected void scheduleMsgWithDelay(TbActorCtx ctx, TbActorMsg msg, long delayInMs) {
         systemContext.scheduleMsgWithDelay(ctx, msg, delayInMs);
     }

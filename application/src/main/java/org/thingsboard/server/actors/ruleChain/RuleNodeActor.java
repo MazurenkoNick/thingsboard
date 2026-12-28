@@ -55,8 +55,11 @@ public class RuleNodeActor extends RuleEngineComponentActor<RuleNodeId, RuleNode
             super.initProcessor(ctx);
         } catch (TbActorException e) {
             failedMailboxInitAttempts++;
-            if (failedMailboxInitAttempts >= handOverToNodeAttempt() && processor != null
-                    && e.getCause() instanceof Exception cause && processor.retryFailedStart(cause)) {
+            boolean mailboxAttemptsUsedUp = processor != null && failedMailboxInitAttempts >= processor.calculateMessageWaitAttempts();
+            if (mailboxAttemptsUsedUp
+                    && e.getCause() instanceof Exception cause
+                    && processor.retryFailedStart(cause)) { // retry with processor's backoff after N attempts of actormailbox
+                processor.resumeNormalPriorityMessages();
                 processNotificationRule(ComponentLifecycleEvent.STARTED, cause);
                 if (systemContext.isStatisticsEnabled()) {
                     scheduleStatsPersistTick();
@@ -65,13 +68,6 @@ public class RuleNodeActor extends RuleEngineComponentActor<RuleNodeId, RuleNode
             }
             throw e;
         }
-    }
-
-    private int handOverToNodeAttempt() {
-        int handOverAttempt = Math.max(1, systemContext.getRuleNodeHandOverAttempt());
-        int actorSystemAttempts = systemContext.getMaxActorInitAttempts();
-        // the node must take over by the actor system's last attempt, or the actor is stopped first
-        return actorSystemAttempts > 0 ? Math.min(handOverAttempt, actorSystemAttempts) : handOverAttempt;
     }
 
     @Override

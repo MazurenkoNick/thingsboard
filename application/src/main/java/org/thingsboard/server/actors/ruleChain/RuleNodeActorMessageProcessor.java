@@ -67,6 +67,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     private TbNode pendingNode;
     private ListenableFuture<Void> pendingInit;
     private ScheduledFuture<?> pendingTimeout;
+    private boolean holdMessagesWhileStarting = true;
 
     RuleNodeActorMessageProcessor(TenantId tenantId, String ruleChainName,
                                   RuleNodeId ruleNodeId, ActorSystemContext systemContext, TbActorCtx selfActor) {
@@ -94,13 +95,16 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     // as before. An asynchronous one leaves the node inactive and finishes in onInitResult, on the actor's thread.
     @Override
     public void start(TbActorCtx context) throws Exception {
-        if (isMyNodePartition()) {
+        if (!isMyNodePartition()) {
+            resumeNormalPriorityMessages(); // its first start is not on this server
+        } else {
             log.debug("[{}][{}] Starting", tenantId, entityId);
             cancelPendingInit();
             resolveSelfSecrets();
             RuleNode self = defaultCtx.getSelf();
             if (self == null) {
                 tbNode = null;
+                resumeNormalPriorityMessages(); // nothing to start: a replaced start's pause would never end
                 return;
             }
             TbNode node = newNodeInstance(self);
@@ -152,7 +156,9 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
                 try {
                     start(context);
                 } catch (Exception e) {
-                    if (retryFailedStart(e)) {
+                    boolean retryScheduled = retryFailedStart(e);
+                    onFailedStart(retryScheduled);
+                    if (retryScheduled) {
                         // keep the actor with the node inactive: the retry starts the node once the cause is gone
                         throw e;
                     }
@@ -165,6 +171,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
             // (e.g. a node that was just switched to singleton mode).
             updateSelf(newRuleNode, newRuleNode.getConfiguration(), false);
             cancelPendingInit();
+            resumeNormalPriorityMessages();
             if (tbNode != null) {
                 stop(null);
                 tbNode = null;
@@ -198,6 +205,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     public void stop(TbActorCtx context) {
         log.debug("[{}][{}] Stopping", tenantId, entityId);
         cancelPendingInit();
+        resumeNormalPriorityMessages();
         if (tbNode != null) {
             tbNode.destroy();
             state = ComponentLifecycleState.SUSPENDED;
@@ -207,6 +215,9 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     @Override
     public void onPartitionChangeMsg(PartitionChangeMsg msg) throws Exception {
         log.debug("[{}][{}] onPartitionChangeMsg: [{}]", tenantId, entityId, msg);
+        if (!isMyNodePartition()) {
+            resumeNormalPriorityMessages(); // waiting messages are forwarded to the server that owns the node now
+        }
         if (tbNode != null) {
             if (!isMyNodePartition()) {
                 stop(null);
@@ -227,14 +238,18 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         tbNode = node;
         state = ComponentLifecycleState.ACTIVE;
         initRetryAttempt = 0;
+        resumeNormalPriorityMessages();
     }
 
     // The future may complete on another thread (e.g. a Netty event loop), so its outcome is only sent to the actor:
     // tbNode and state are changed in onInitResult, on the actor's thread, never from the future's callback.
+    // Until the start ends, messages to the node wait in its mailbox, as they did while a blocking init ran: only
+    // high-priority ones (the start's result, updates, deletes, partition changes) are processed meanwhile.
     private void awaitInit(TbNode node, ListenableFuture<Void> init) {
         int generation = ++startGeneration;
         pendingNode = node;
         pendingInit = init;
+        selfActor.pauseNormalPriority();
         log.debug("[{}][{}] Waiting for the asynchronous initialization of the rule node", tenantId, entityId);
         Futures.addCallback(init, new FutureCallback<>() {
             @Override
@@ -250,7 +265,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
 
         long timeoutMs = systemContext.getRuleNodeInitTimeoutMs();
         if (timeoutMs > 0) {
-            pendingTimeout = systemContext.scheduleMsgWithDelay(selfActor, new RuleNodeInitResultMsg(generation,
+            pendingTimeout = scheduleHighPriorityMsgWithDelay(selfActor, new RuleNodeInitResultMsg(generation,
                     new TimeoutException("Rule node initialization did not complete in " + timeoutMs + " ms, including the wait in line " +
                     "for an init slot")), timeoutMs);
         }
@@ -281,7 +296,8 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
                     "actors.rule.node.init_timeout_ms and the actors.rule.node.init_executor limits", tenantId, entityId, getComponentName());
         }
         boolean asyncResult = true;
-        scheduleRetry(e, "Failed to initialize rule node", asyncResult);
+        boolean retryScheduled = scheduleRetry(e, "Failed to initialize rule node", asyncResult);
+        onFailedStart(retryScheduled);
         throw e;
     }
 
@@ -318,7 +334,9 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         }
         if (tbNode != null || pendingInit != null || !isMyNodePartition()) {
             log.debug("[{}][{}] Skipping init retry: node is already started or starting, or does not belong to this partition", tenantId, entityId);
-            initRetryAttempt = 0;
+            if (pendingInit == null) {
+                initRetryAttempt = 0; // a pending start keeps the count: its failure schedules the next retry
+            }
             return;
         }
         log.info("[{}][{}][{}] Retrying rule node initialization, attempt {}", tenantId, entityId, getComponentName(), initRetryAttempt);
@@ -332,7 +350,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         try {
             start(null);
         } catch (Exception e) {
-            retryFailedStart(e);
+            onFailedStart(retryFailedStart(e));
             throw e;
         }
     }
@@ -391,7 +409,8 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         initRetryScheduled = true;
         log.warn("[{}][{}][{}] {}, retry #{} in {} ms. Cause: {}",
                 tenantId, entityId, getComponentName(), failure, initRetryAttempt, delay, e.getMessage());
-        scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, delay);
+        // high priority: it must reach a mailbox that is paused while messages wait for the first start
+        scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, delay);
         return true;
     }
 
@@ -576,4 +595,23 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         return resolved;
     }
 
+    private void onFailedStart(boolean retryScheduled) {
+        boolean waitAttemptsUsedUp = initRetryAttempt >= calculateMessageWaitAttempts();
+        boolean messagesKeepWaiting = holdMessagesWhileStarting && retryScheduled && !waitAttemptsUsedUp;
+        if (!messagesKeepWaiting) {
+            resumeNormalPriorityMessages();
+        }
+    }
+
+    int calculateMessageWaitAttempts() {
+        int handOverAttempt = Math.max(1, systemContext.getRuleNodeHandOverAttempt());
+        int actorSystemAttempts = systemContext.getMaxActorInitAttempts();
+
+        return actorSystemAttempts > 0 ? Math.min(handOverAttempt, actorSystemAttempts) : handOverAttempt;
+    }
+
+    void resumeNormalPriorityMessages() {
+        holdMessagesWhileStarting = false;
+        selfActor.resumeNormalPriority();
+    }
 }

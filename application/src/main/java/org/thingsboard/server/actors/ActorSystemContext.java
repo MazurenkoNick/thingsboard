@@ -1124,6 +1124,11 @@ public class ActorSystemContext {
         return getScheduler().scheduleWithFixedDelay(() -> ctx.tell(msg), delayInMs, periodInMs, TimeUnit.MILLISECONDS);
     }
 
+    public ScheduledFuture<?> scheduleHighPriorityMsgWithDelay(TbActorRef ctx, TbActorMsg msg, long delayInMs) {
+        log.debug("Scheduling high priority msg {} with delay {} ms", msg, delayInMs);
+        return getScheduler().schedule(() -> ctx.tellWithHighPriority(msg), delayInMs, TimeUnit.MILLISECONDS);
+    }
+
     public ScheduledFuture<?> scheduleMsgWithDelay(TbActorRef ctx, TbActorMsg msg, long delayInMs) {
         log.debug("Scheduling msg {} with delay {} ms", msg, delayInMs);
         if (delayInMs > 0) {

@@ -43,11 +43,13 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -105,7 +107,7 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
 
         assertThat(processor.isStartPending()).isTrue();
         assertNodeInactive(processor);
-        verify(systemContext).scheduleMsgWithDelay(eq(selfActor), argThat(m -> isTimeoutOf(m, 1)), eq(INIT_TIMEOUT_MS));
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(eq(selfActor), argThat(m -> isTimeoutOf(m, 1)), eq(INIT_TIMEOUT_MS));
         verify(selfActor, never()).tellWithHighPriority(any());
 
         inits.get(0).set(null); // e.g. the broker connection is established on a Netty thread
@@ -132,7 +134,7 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
 
         assertThatThrownBy(() -> processor.onInitResult(result)).hasMessage("Connection refused");
         assertThat(destroyed.get()).isEqualTo(1); // it may have opened something before failing
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
         assertNodeInactive(processor);
 
         processor.onInitRetryMsg();
@@ -149,13 +151,13 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
 
         inits.get(0).setException(new TbNodeException("Connection refused"));
         assertThatThrownBy(() -> processor.onInitResult(sentResult()));
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L); // 5 s x attempt 1
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L); // 5 s x attempt 1
 
         processor.onInitRetryMsg(); // attempt 2, the last one
         clearInvocations(systemContext, selfActor);
         inits.get(1).setException(new TbNodeException("Connection refused"));
         assertThatThrownBy(() -> processor.onInitResult(sentResult()));
-        verify(systemContext, never()).scheduleMsgWithDelay(eq(selfActor), eq(RuleNodeInitRetryMsg.INSTANCE), anyLong());
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(eq(selfActor), eq(RuleNodeInitRetryMsg.INSTANCE), anyLong());
         assertThat(processor.isInitRetryScheduled()).isFalse();
     }
 
@@ -167,7 +169,7 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
         inits.get(0).setException(new TbNodeException("Invalid broker URL", true));
 
         assertThatThrownBy(() -> processor.onInitResult(sentResult())).isInstanceOf(TbNodeException.class);
-        verify(systemContext, never()).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext, never()).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
         assertThat(processor.isInitRetryScheduled()).isFalse();
     }
 
@@ -181,7 +183,7 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
 
         assertThat(inits.get(0).isCancelled()).isTrue();
         assertThat(destroyed.get()).isEqualTo(1);
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
 
         // the cancellation also reaches the callback: its result belongs to a start that is already handled
         processor.onInitResult(sentResult());
@@ -222,6 +224,172 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
         processor.stop(null);
 
         verify(timeout).cancel(false);
+    }
+
+    @Test
+    void messagesWaitInTheMailboxUntilTheStartSucceeds() throws Exception {
+        var processor = createProcessor();
+        processor.start(null);
+        verify(selfActor).pauseNormalPriority();
+        verify(selfActor, never()).resumeNormalPriority();
+
+        inits.get(0).set(null);
+        processor.onInitResult(sentResult());
+
+        verify(selfActor).resumeNormalPriority();
+    }
+
+    @Test
+    void messagesWaitInTheMailboxUntilTheStartFails() throws Exception {
+        var processor = createProcessor();
+        processor.start(null);
+
+        inits.get(0).setException(new TbNodeException("Connection refused"));
+        assertThatThrownBy(() -> processor.onInitResult(sentResult()));
+
+        verify(selfActor).resumeNormalPriority(); // they then fail as the node is inactive, as after a failed blocking init
+    }
+
+    @Test
+    void messagesWaitInTheMailboxUntilTheStartTimesOut() throws Exception {
+        var processor = createProcessor();
+        processor.start(null);
+
+        assertThatThrownBy(() -> processor.onInitResult(new RuleNodeInitResultMsg(1, new TimeoutException("init timeout"))));
+
+        verify(selfActor).resumeNormalPriority();
+    }
+
+    @Test
+    void messagesWaitInTheMailboxUntilTheStartIsDropped() throws Exception {
+        var processor = createProcessor();
+        processor.start(null);
+
+        processor.stop(null);
+
+        verify(selfActor, atLeastOnce()).resumeNormalPriority(); // a second resume does nothing
+    }
+
+    @Test
+    void anUpdateWhileStartingKeepsMessagesWaitingForTheNewStart() throws Exception {
+        var processor = createProcessor();
+        processor.start(null);
+
+        when(ruleChainService.findRuleNodeById(TENANT_ID, RULE_NODE_ID)).thenReturn(ruleNodeWithConfig("updated"));
+        processor.onUpdate(null);
+
+        // a new node's messages keep waiting through the replaced start into the new one
+        verify(selfActor, times(2)).pauseNormalPriority();
+        verify(selfActor, never()).resumeNormalPriority();
+    }
+
+    @Test
+    void messagesToANewNodeWaitThroughItsFirstFailedStartsUntilTheHandOverAttempt() throws Exception {
+        when(systemContext.getRuleNodeHandOverAttempt()).thenReturn(3);
+        var processor = createProcessor();
+        processor.start(null);
+
+        failPendingStart(processor); // attempt 1: still waiting through the backoff
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        processor.onInitRetryMsg();
+        failPendingStart(processor); // attempt 2
+        verify(selfActor, never()).resumeNormalPriority();
+
+        processor.onInitRetryMsg();
+        failPendingStart(processor); // attempt 3, the hand-over attempt: the messages are processed and fail
+        verify(selfActor).resumeNormalPriority();
+
+        // from here on, messages fail between attempts as before
+        clearInvocations(selfActor);
+        processor.onInitRetryMsg();
+        failPendingStart(processor);
+        verify(selfActor).resumeNormalPriority();
+    }
+
+    @Test
+    void aSuccessfulRetryOfTheFirstStartProcessesTheWaitingMessages() throws Exception {
+        when(systemContext.getRuleNodeHandOverAttempt()).thenReturn(3);
+        var processor = createProcessor();
+        processor.start(null);
+        failPendingStart(processor);
+        processor.onInitRetryMsg();
+
+        inits.get(1).set(null);
+        processor.onInitResult(sentResult());
+
+        verify(selfActor).resumeNormalPriority();
+        assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE);
+    }
+
+    @Test
+    void anUnrecoverableFirstStartFailureProcessesTheWaitingMessagesAtOnce() throws Exception {
+        when(systemContext.getRuleNodeHandOverAttempt()).thenReturn(3);
+        var processor = createProcessor();
+        processor.start(null);
+
+        inits.get(0).setException(new TbNodeException("Invalid broker URL", true));
+        assertThatThrownBy(() -> processor.onInitResult(sentResult()));
+
+        verify(selfActor).resumeNormalPriority();
+    }
+
+    @Test
+    void aSaveDuringTheFirstStartsRetriesKeepsTheMessagesWaiting() throws Exception {
+        when(systemContext.getRuleNodeHandOverAttempt()).thenReturn(3);
+        var processor = createProcessor();
+        processor.start(null);
+        failPendingStart(processor); // attempt 1: waiting through the backoff
+
+        when(ruleChainService.findRuleNodeById(TENANT_ID, RULE_NODE_ID)).thenReturn(ruleNodeWithConfig("updated"));
+        processor.onUpdate(null); // the save restarts the node at once, with its new configuration
+        assertThat(lastInitValue).isEqualTo("updated");
+        failPendingStart(processor); // and its start fails too: still one of the first start's attempts
+        verify(selfActor, never()).resumeNormalPriority();
+
+        processor.onInitRetryMsg();
+        inits.get(inits.size() - 1).set(null);
+        processor.onInitResult(sentResult());
+        verify(selfActor).resumeNormalPriority();
+        assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE);
+    }
+
+    @Test
+    void aStopDuringTheFirstStartsBackoffProcessesTheWaitingMessages() throws Exception {
+        when(systemContext.getRuleNodeHandOverAttempt()).thenReturn(3);
+        var processor = createProcessor();
+        processor.start(null);
+        failPendingStart(processor);
+        verify(selfActor, never()).resumeNormalPriority();
+
+        processor.stop(null);
+
+        verify(selfActor).resumeNormalPriority();
+    }
+
+    @Test
+    void aRetryArrivingDuringAPendingStartIsSkippedAndKeepsTheAttemptCount() throws Exception {
+        var processor = createProcessor();
+        processor.start(null);
+        failPendingStart(processor); // attempt 1, retry scheduled in 5 s
+        when(ruleChainService.findRuleNodeById(TENANT_ID, RULE_NODE_ID)).thenReturn(ruleNodeWithConfig("updated"));
+        processor.onUpdate(null); // a save starts the node again before the retry fires
+
+        processor.onInitRetryMsg(); // the retry arrives (high priority) during the save's pending start
+        assertThat(inits).hasSize(2); // skipped: no third start
+        assertThat(processor.isInitRetryPending()).isTrue(); // the attempt count is kept
+
+        failPendingStart(processor); // the save's start fails: the next retry backs off from attempt 1
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 10000L);
+    }
+
+    @Test
+    void aStartThatCompletesAtOnceDoesNotPauseTheMailbox() throws Exception {
+        var processor = createProcessor(SyncInitNode.class);
+
+        processor.start(null);
+
+        verify(selfActor, never()).pauseNormalPriority();
+        assertThat(stateOf(processor)).isEqualTo(ComponentLifecycleState.ACTIVE);
     }
 
     @Test
@@ -288,13 +456,20 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
         actor.process(sentResult());
 
         verify(systemContext).persistLifecycleEvent(TENANT_ID, RULE_NODE_ID, ComponentLifecycleEvent.STARTED, failure);
-        verify(systemContext).scheduleMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
+        verify(systemContext).scheduleHighPriorityMsgWithDelay(selfActor, RuleNodeInitRetryMsg.INSTANCE, 5000L);
     }
 
     private ScheduledFuture<?> scheduledTimeout() {
         ScheduledFuture<?> timeout = mock(ScheduledFuture.class);
-        doReturn(timeout).when(systemContext).scheduleMsgWithDelay(eq(selfActor), argThat(m -> isTimeoutOf(m, 1)), eq(INIT_TIMEOUT_MS));
+        doReturn(timeout).when(systemContext).scheduleHighPriorityMsgWithDelay(eq(selfActor), argThat(m -> isTimeoutOf(m, 1)), eq(INIT_TIMEOUT_MS));
         return timeout;
+    }
+
+    // Fails the pending start (the last one created) and applies its result, as the actor does
+    private void failPendingStart(RuleNodeActorMessageProcessor processor) {
+        inits.get(inits.size() - 1).setException(new TbNodeException("Connection refused"));
+        RuleNodeInitResultMsg result = sentResult();
+        assertThatThrownBy(() -> processor.onInitResult(result)).hasMessage("Connection refused");
     }
 
     private RuleNodeInitResultMsg sentResult() {
@@ -310,6 +485,13 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
 
     private RuleNodeActorMessageProcessor createProcessor() {
         return new RuleNodeActorMessageProcessor(TENANT_ID, "Test Rule Chain", RULE_NODE_ID, systemContext, selfActor);
+    }
+
+    private RuleNodeActorMessageProcessor createProcessor(Class<? extends TbNode> type) {
+        RuleNode ruleNode = ruleNodeWithConfig("initial");
+        ruleNode.setType(type.getName());
+        when(ruleChainService.findRuleNodeById(TENANT_ID, RULE_NODE_ID)).thenReturn(ruleNode);
+        return createProcessor();
     }
 
     private RuleNodeActor createActor() {
@@ -332,6 +514,17 @@ class RuleNodeActorMessageProcessorAsyncInitTest {
 
     private static ComponentLifecycleState stateOf(RuleNodeActorMessageProcessor processor) {
         return (ComponentLifecycleState) ReflectionTestUtils.getField(processor, "state");
+    }
+
+    public static class SyncInitNode implements TbNode {
+
+        @Override
+        public void init(TbContext ctx, TbNodeConfiguration configuration) {
+        }
+
+        @Override
+        public void onMsg(TbContext ctx, TbMsg msg) {
+        }
     }
 
     public static class AsyncInitNode implements TbNode {

@@ -76,6 +76,64 @@ public class RuleEngineAsyncInitSqlIntegrationTest extends AbstractRuleEngineAsy
     }
 
     @Test
+    public void messagesSentWhileARuleNodeStartsWaitAndAreProcessedOnceItHasStarted() throws Exception {
+        try (LateMqttBroker broker = new LateMqttBroker()) {
+            RuleChain ruleChain = createRuleChain("Messages wait for the start", false,
+                    List.of(mqttNode("MQTT", broker.port(), HANGING_CONNECT_TIMEOUT_SEC)));
+            awaitAtMost(() -> broker.connects() >= 1); // the start is pending: CONNECT received, CONNACK held back
+
+            List<TbMsgCallback> callbacks = sendTelemetry(ruleChain, 10);
+            // they wait in the node's mailbox: none fails as "not active", none is published yet
+            Awaitility.await().during(1, TimeUnit.SECONDS).atMost(5, TimeUnit.SECONDS)
+                    .until(() -> noneCompleted(callbacks) && broker.publishes() == 0);
+
+            broker.release();
+            for (TbMsgCallback callback : callbacks) {
+                Mockito.verify(callback, Mockito.timeout(TimeUnit.SECONDS.toMillis(10))).onSuccess();
+            }
+            assertThat(broker.publishes()).isEqualTo(10);
+        }
+    }
+
+    @Test
+    public void messagesToANewNodeWaitThroughItsFirstFailedStartsAndFailAtTheHandOverAttempt() throws Exception {
+        SilentTcpServer broker = broker();
+        RuleChain ruleChain = createRuleChain("First start fails", false, List.of(mqttNode("MQTT", broker, 2)));
+        RuleNodeId nodeId = ruleChain.getFirstRuleNodeId();
+        // creating the rule chain may start the node twice: let it settle, so the first failure below is this start's
+        Awaitility.await().atMost(TIMEOUT, TimeUnit.SECONDS).during(500, TimeUnit.MILLISECONDS)
+                .until(() -> broker.accepted() >= 1 && openConnections(broker) == 1);
+
+        List<TbMsgCallback> callbacks = sendTelemetry(ruleChain, 5);
+        // the first start fails (the node's 2 s connect timeout) and is retried: the messages keep waiting
+        Awaitility.await().atMost(TIMEOUT, TimeUnit.SECONDS).until(() -> startedEvents(tenantId, nodeId).stream()
+                .anyMatch(e -> !e.getBody().get("success").asBoolean()));
+        assertThat(noneCompleted(callbacks)).as("messages completed after the first failed start").isTrue();
+
+        // at the hand-over attempt (rule_node_hand_over_attempt: 3, about 21 s in) they are processed, and fail as the
+        // node is not active, as after a synchronous start that the actor system gave up on
+        for (TbMsgCallback callback : callbacks) {
+            Mockito.verify(callback, Mockito.timeout(TimeUnit.SECONDS.toMillis(45))).onFailure(Mockito.any());
+        }
+    }
+
+    // neither onSuccess nor onFailure was called on any of them
+    private static boolean noneCompleted(List<TbMsgCallback> callbacks) {
+        return callbacks.stream().flatMap(c -> Mockito.mockingDetails(c).getInvocations().stream())
+                .noneMatch(i -> i.getMethod().getName().equals("onSuccess") || i.getMethod().getName().equals("onFailure"));
+    }
+
+    private List<TbMsgCallback> sendTelemetry(RuleChain ruleChain, int count) {
+        List<TbMsgCallback> callbacks = new ArrayList<>();
+        for (int i = 0; i < count; i++) {
+            TbMsgCallback callback = callback();
+            callbacks.add(callback);
+            actorSystem.tell(new QueueToRuleEngineMsg(tenantId, telemetryMsg(callback, ruleChain.getId()), null, null));
+        }
+        return callbacks;
+    }
+
+    @Test
     public void startIsRecordedOnlyWhenItEndsAndAFailedConnectIsRetried() throws Exception {
         SilentTcpServer broker = broker();
         RuleNodeId nodeId = createRuleChain("Connect times out", false, List.of(mqttNode("MQTT", broker, 2))).getFirstRuleNodeId();
