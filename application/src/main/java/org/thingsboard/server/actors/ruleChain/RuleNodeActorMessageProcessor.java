@@ -152,7 +152,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
                 try {
                     start(context);
                 } catch (Exception e) {
-                    if (scheduleInitRetry(e)) {
+                    if (retryFailedStart(e)) {
                         // keep the actor with the node inactive: the retry starts the node once the cause is gone
                         throw e;
                     }
@@ -173,7 +173,8 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     }
 
     // Returns the error if the secrets could not be resolved now and the update goes on with them unresolved: they are
-    // resolved again later (by start() or the secrets re-check), and a failure there is retried. Returns null if resolved.
+    // resolved again later (by start() or resolveSecretsAndRestartIfChanged()), and a failure there is retried. Returns
+    // null if resolved.
     private RuntimeException resolveSecretsOnUpdate(RuleNode ruleNode) {
         try {
             ruleNode.setConfiguration(resolveSecrets(ruleNode.getType(), ruleNode.getConfiguration()));
@@ -218,7 +219,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
                 cancelPendingInit(); // moved to another server while starting
             }
         } else if (isMyNodePartition()) {
-            startOrScheduleInitRetry();
+            startOrRetryLater();
         }
     }
 
@@ -312,7 +313,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     void onInitRetryMsg() throws Exception {
         initRetryScheduled = false;
         if (tbNode != null && !selfSecretsResolved && isMyNodePartition()) {
-            recheckSecrets();
+            resolveSecretsAndRestartIfChanged();
             return;
         }
         if (tbNode != null || pendingInit != null || !isMyNodePartition()) {
@@ -321,24 +322,24 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
             return;
         }
         log.info("[{}][{}][{}] Retrying rule node initialization, attempt {}", tenantId, entityId, getComponentName(), initRetryAttempt);
-        startOrScheduleInitRetry();
+        startOrRetryLater();
         if (tbNode != null) {
             log.info("[{}][{}][{}] Rule node initialized after retry", tenantId, entityId, getComponentName());
         }
     }
 
-    private void startOrScheduleInitRetry() throws Exception {
+    private void startOrRetryLater() throws Exception {
         try {
             start(null);
         } catch (Exception e) {
-            scheduleInitRetry(e);
+            retryFailedStart(e);
             throw e;
         }
     }
 
     // A running node kept its configuration because its secrets could not be resolved on an update. Resolve them now,
     // and restart the node if a secret value changed meanwhile.
-    private void recheckSecrets() throws Exception {
+    private void resolveSecretsAndRestartIfChanged() throws Exception {
         RuleNode self = defaultCtx.getSelf();
         JsonNode resolved;
         try {
@@ -357,11 +358,11 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
         stop(null);
         tbNode = null;
         self.setConfiguration(resolved);
-        startOrScheduleInitRetry();
+        startOrRetryLater();
     }
 
     // Returns true if an init retry is pending after this failure, false if the failure will not be retried
-    boolean scheduleInitRetry(Exception e) {
+    boolean retryFailedStart(Exception e) {
         return scheduleRetry(e, "Failed to initialize rule node");
     }
 
@@ -416,7 +417,7 @@ public class RuleNodeActorMessageProcessor extends ComponentMsgProcessor<RuleNod
     }
 
     // True while the node is down after a failed initialization that is going to be (or is being) retried.
-    // A running node whose secrets are being re-checked is not down.
+    // A running node waiting for resolveSecretsAndRestartIfChanged() is not down.
     boolean isInitRetryPending() {
         return initRetryAttempt > 0 && tbNode == null;
     }

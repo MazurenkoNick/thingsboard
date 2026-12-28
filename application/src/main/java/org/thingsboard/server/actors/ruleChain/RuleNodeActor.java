@@ -56,7 +56,7 @@ public class RuleNodeActor extends RuleEngineComponentActor<RuleNodeId, RuleNode
         } catch (TbActorException e) {
             failedMailboxInitAttempts++;
             if (failedMailboxInitAttempts >= handOverToNodeAttempt() && processor != null
-                    && e.getCause() instanceof Exception cause && processor.scheduleInitRetry(cause)) {
+                    && e.getCause() instanceof Exception cause && processor.retryFailedStart(cause)) {
                 processNotificationRule(ComponentLifecycleEvent.STARTED, cause);
                 if (systemContext.isStatisticsEnabled()) {
                     scheduleStatsPersistTick();

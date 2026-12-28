@@ -325,7 +325,7 @@ class RuleNodeActorMessageProcessorInitRetryTest {
     @Test
     void unrecoverableCauseWrappedInAnotherExceptionIsNotRetried() {
         var processor = createProcessor();
-        assertThat(processor.scheduleInitRetry(new RuntimeException(new TbNodeException("bad config", true)))).isFalse();
+        assertThat(processor.retryFailedStart(new RuntimeException(new TbNodeException("bad config", true)))).isFalse();
         verify(systemContext, never()).scheduleMsgWithDelay(any(), any(), anyLong());
     }
 
